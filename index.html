@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>沉浸式塔罗占卜</title>
+    <!-- 添加 Google MediaPipe 手势追踪依赖 -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <style>
+        /* 基础重置与深色主题设定 */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+
+        body {
+            background-color: #030305;
+            color: white;
+            font-family: 'Helvetica Neue', Arial, sans-serif;
+            overflow: hidden; /* 防止滚动 */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            width: 100vw;
+        }
+
+        /* 渲染星空背景的 Canvas */
+        #bg-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            pointer-events: none;
+        }
+
+        /* 渲染鼠标特效和爆炸特效的 Canvas */
+        #fx-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 100; /* 置于顶层 */
+            pointer-events: none; /* 让点击事件穿透到下方的卡牌 */
+        }
+
+        /* 卡牌区域布局 */
+        .board {
+            position: relative;
+            z-index: 10;
+            display: flex;
+            gap: 40px;
+            perspective: 1500px; /* 为子元素开启 3D 空间 */
+        }
+
+        /* 单个卡牌的包裹容器（包含卡牌实体和下方文字） */
+        .card-wrapper {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 180px;
+        }
+
+        /* 卡牌实体容器 */
+        .card {
+            width: 180px;
+            height: 310px;
+            cursor: pointer;
+            position: relative;
+            transition: transform 0.3s ease;
+        }
+
+        /* 鼠标靠近时的轻微浮动效果 */
+        .card:hover {
+            transform: translateY(-10px);
+        }
+
+        /* 3D 翻转的内部容器 */
+        .card-inner {
+            width: 100%;
+            height: 100%;
+            position: relative;
+            /* 使用 easeOutBack 曲线，让翻牌有一点弹性 */
+            transition: transform 1s cubic-bezier(0.175, 0.885, 0.32, 1.1);
+            transform-style: preserve-3d; /* 保持 3D 层级 */
+        }
+
+        /* 触发翻牌的 class */
+        .card.flipped .card-inner {
+            transform: rotateY(180deg);
+        }
+
+        /* 卡牌正面和背面共用样式 */
+        .card-front, .card-back {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            backface-visibility: hidden; /* 翻转后隐藏背面 */
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        }
+
+        /* 卡牌背面（未翻开时显示纯白发光体） */
+        .card-back {
+            background: linear-gradient(135deg, #ffffff 0%, #e0e0e0 100%);
+            box-shadow: 0 0 20px rgba(255, 255, 255, 0.2), inset 0 0 10px rgba(255,255,255,0.5);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            border: 2px solid rgba(255,255,255,0.8);
+        }
+
+        /* 内部小装饰框 */
+        .card-back::after {
+            content: '';
+            width: 80%;
+            height: 85%;
+            border: 1px solid rgba(200, 200, 200, 0.5);
+            border-radius: 4px;
+        }
+
+        /* 卡牌正面（翻开后的内容） */
+        .card-front {
+            background-color: #1a1a1a;
+            transform: rotateY(180deg); /* 初始状态是翻过去的 */
+            border: 1px solid #444;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .card-img-container {
+            width: 100%;
+            height: 100%;
+            padding: 10px;
+            background: #222;
+        }
+
+        .card-img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            border-radius: 4px;
+            transition: transform 0.5s;
+        }
+
+        /* 逆位时的图片翻转 */
+        .card-img.is-reversed {
+            transform: rotateZ(180deg);
+        }
+
+        /* 卡牌下方显示的文字信息 */
+        .card-info {
+            margin-top: 25px;
+            text-align: center;
+            opacity: 0;
+            transform: translateY(10px);
+            /* 延迟显示，等待卡牌翻转完成 */
+            transition: all 0.6s ease 0.5s; 
+        }
+
+        /* 翻牌后文字浮现 */
+        .card.flipped ~ .card-info {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        .card-info .en-title {
+            font-size: 14px;
+            font-weight: bold;
+            letter-spacing: 2px;
+            margin-bottom: 5px;
+            text-transform: uppercase;
+            color: #ddd;
+        }
+
+        .card-info .cn-subtitle {
+            font-size: 13px;
+            color: #aaa;
+            letter-spacing: 1px;
+        }
+
+        /* 响应式调整 */
+        @media (max-width: 1200px) {
+            .board { gap: 20px; }
+            .card-wrapper { width: 140px; }
+            .card { width: 140px; height: 245px; }
+            .card-info .en-title { font-size: 12px; }
+        }
+
+        /* 摄像头授权 UI */
+        #camera-ui {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(3, 3, 5, 0.95);
+            z-index: 1000;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            transition: opacity 0.5s;
+        }
+        #start-cam-btn {
+            padding: 15px 30px;
+            font-size: 18px;
+            background: transparent;
+            color: #fff;
+            border: 2px solid rgba(255,255,255,0.5);
+            border-radius: 30px;
+            cursor: pointer;
+            transition: all 0.3s;
+            margin-top: 20px;
+        }
+        #start-cam-btn:hover {
+            background: rgba(255,255,255,0.1);
+            border-color: #fff;
+            box-shadow: 0 0 15px rgba(255,255,255,0.3);
+        }
+        /* 隐藏的视频流元素 */
+        .input_video {
+            display: none;
+        }
+        /* 被手势选中的状态 (模拟 hover) */
+        .card.hand-hover {
+            transform: translateY(-10px);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 摄像头启动 UI -->
+    <div id="camera-ui">
+        <h2>🔮 允许访问摄像头以启用空间手势交互</h2>
+        <p style="margin-top: 10px; color: #aaa; text-align: center; line-height: 1.6;">
+            1. 举起手，用<b>食指</b>在空中移动光环。<br>
+            2. 悬停在卡牌上，将食指与拇指<b>捏合</b>（Pinch）即可抽取。
+        </p>
+        <button id="start-cam-btn">开启魔法视角</button>
+        <div id="loading-text" style="display: none; margin-top: 20px; color: #ccc;">正在连接魔法维度 (加载AI模型中)...</div>
+    </div>
+    <video class="input_video"></video>
+
+    <!-- 背景星空 Canvas -->
+    <canvas id="bg-canvas"></canvas>
+    
+    <!-- 交互特效 Canvas (鼠标光环、爆炸星尘) -->
+    <canvas id="fx-canvas"></canvas>
+
+    <!-- 卡牌区域 -->
+    <div class="board" id="board">
+        <!-- 5张卡牌通过 JS 动态生成 -->
+    </div>
+
+    <script>
+        // --- 1. 塔罗牌数据字典 (采用经典的韦特塔罗牌维基百科图源) ---
+        const tarotDeck = [
+            { id: 'strength', en: 'STRENGTH', cn: '力量', img: 'https://upload.wikimedia.org/wikipedia/commons/f/f5/RWS_Tarot_08_Strength.jpg' },
+            { id: 'knight_swords', en: 'KNIGHT of SWORDS', cn: '宝剑骑士', img: 'https://upload.wikimedia.org/wikipedia/commons/b/b0/Swords12.jpg' },
+            { id: 'fool', en: 'THE FOOL', cn: '愚者', img: 'https://upload.wikimedia.org/wikipedia/commons/9/90/RWS_Tarot_00_Fool.jpg' },
+            { id: 'magician', en: 'THE MAGICIAN', cn: '魔术师', img: 'https://upload.wikimedia.org/wikipedia/commons/d/de/RWS_Tarot_01_Magician.jpg' },
+            { id: 'high_priestess', en: 'THE HIGH PRIESTESS', cn: '女祭司', img: 'https://upload.wikimedia.org/wikipedia/commons/8/88/RWS_Tarot_02_High_Priestess.jpg' },
+            { id: 'empress', en: 'THE EMPRESS', cn: '皇后', img: 'https://upload.wikimedia.org/wikipedia/commons/d/d2/RWS_Tarot_03_Empress.jpg' },
+            { id: 'emperor', en: 'THE EMPEROR', cn: '皇帝', img: 'https://upload.wikimedia.org/wikipedia/commons/c/c3/RWS_Tarot_04_Emperor.jpg' },
+            { id: 'lovers', en: 'THE LOVERS', cn: '恋人', img: 'https://upload.wikimedia.org/wikipedia/commons/3/3a/TheLovers.jpg' },
+            { id: 'chariot', en: 'THE CHARIOT', cn: '战车', img: 'https://upload.wikimedia.org/wikipedia/commons/9/9b/RWS_Tarot_07_Chariot.jpg' },
+            { id: 'hermit', en: 'THE HERMIT', cn: '隐士', img: 'https://upload.wikimedia.org/wikipedia/commons/4/4d/RWS_Tarot_09_Hermit.jpg' },
+            { id: 'wheel', en: 'WHEEL of FORTUNE', cn: '命运之轮', img: 'https://upload.wikimedia.org/wikipedia/commons/3/3c/RWS_Tarot_10_Wheel_of_Fortune.jpg' },
+            { id: 'justice', en: 'JUSTICE', cn: '正义', img: 'https://upload.wikimedia.org/wikipedia/commons/e/e0/RWS_Tarot_11_Justice.jpg' },
+            { id: 'death', en: 'DEATH', cn: '死神', img: 'https://upload.wikimedia.org/wikipedia/commons/d/d7/RWS_Tarot_13_Death.jpg' },
+            { id: 'star', en: 'THE STAR', cn: '星星', img: 'https://upload.wikimedia.org/wikipedia/commons/d/db/RWS_Tarot_17_Star.jpg' },
+            { id: 'moon', en: 'THE MOON', cn: '月亮', img: 'https://upload.wikimedia.org/wikipedia/commons/7/7f/RWS_Tarot_18_Moon.jpg' },
+            { id: 'sun', en: 'THE SUN', cn: '太阳', img: 'https://upload.wikimedia.org/wikipedia/commons/1/17/RWS_Tarot_19_Sun.jpg' }
+        ];
+
+        // --- 2. 初始化 DOM 卡牌 ---
+        const board = document.getElementById('board');
+        const totalCards = 5;
+        let drawnCards = []; // 记录已抽出的牌，防止重复
+
+        for (let i = 0; i < totalCards; i++) {
+            const wrapper = document.createElement('div');
+            wrapper.className = 'card-wrapper';
+            wrapper.innerHTML = `
+                <div class="card" onclick="handleCardClick(this, ${i})">
+                    <div class="card-inner">
+                        <div class="card-back"></div>
+                        <div class="card-front">
+                            <div class="card-img-container">
+                                <img src="" class="card-img" alt="tarot">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="card-info">
+                    <div class="en-title"></div>
+                    <div class="cn-subtitle"></div>
+                </div>
+            `;
+            board.appendChild(wrapper);
+        }
+
+        // --- 3. 抽牌与翻牌逻辑 ---
+        function handleCardClick(cardElement, index) {
+            // 如果已经翻开，则不作处理
+            if (cardElement.classList.contains('flipped')) return;
+
+            // 从图库中随机抽取一张未抽过的牌
+            let availableCards = tarotDeck.filter(c => !drawnCards.includes(c.id));
+            if (availableCards.length === 0) availableCards = tarotDeck; // 保底
+            const randomCard = availableCards[Math.floor(Math.random() * availableCards.length)];
+            drawnCards.push(randomCard.id);
+
+            // 随机决定正位(0)或逆位(1)
+            const isReversed = Math.random() > 0.5;
+            
+            // 获取对应的 DOM 元素更新内容
+            const wrapper = cardElement.parentElement;
+            const imgEl = cardElement.querySelector('.card-img');
+            const enTitleEl = wrapper.querySelector('.en-title');
+            const cnSubtitleEl = wrapper.querySelector('.cn-subtitle');
+
+            imgEl.src = randomCard.img;
+            enTitleEl.textContent = randomCard.en;
+            
+            if (isReversed) {
+                imgEl.classList.add('is-reversed');
+                cnSubtitleEl.textContent = `${randomCard.cn} (逆位)`;
+            } else {
+                imgEl.classList.remove('is-reversed');
+                cnSubtitleEl.textContent = `${randomCard.cn} (正位)`;
+            }
+
+            // 执行翻牌 CSS 动画
+            cardElement.classList.add('flipped');
+
+            // 计算卡牌中心点屏幕坐标，触发爆炸特效
+            const rect = cardElement.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+            
+            // 稍微延迟一下爆炸，配合物理翻转的时机
+            setTimeout(() => {
+                triggerExplosion(centerX, centerY);
+            }, 150);
+        }
+
+        // --- 4. Canvas 特效系统 (星空背景 + 交互特效) ---
+        const bgCanvas = document.getElementById('bg-canvas');
+        const fxCanvas = document.getElementById('fx-canvas');
+        const bgCtx = bgCanvas.getContext('2d');
+        const fxCtx = fxCanvas.getContext('2d');
+
+        let width, height;
+        
+        function resizeCanvas() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            bgCanvas.width = width; bgCanvas.height = height;
+            fxCanvas.width = width; fxCanvas.height = height;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // 4.1 背景星空系统
+        const stars = [];
+        for (let i = 0; i < 200; i++) {
+            stars.push({
+                x: Math.random() * width,
+                y: Math.random() * height,
+                radius: Math.random() * 1.5,
+                alpha: Math.random(),
+                velocity: Math.random() * 0.5 + 0.1
+            });
+        }
+
+        function drawBackground() {
+            bgCtx.clearRect(0, 0, width, height);
+            bgCtx.fillStyle = '#ffffff';
+            stars.forEach(star => {
+                bgCtx.globalAlpha = star.alpha;
+                bgCtx.beginPath();
+                bgCtx.arc(star.x, star.y, star.radius, 0, Math.PI * 2);
+                bgCtx.fill();
+                
+                // 星星缓慢向上移动
+                star.y -= star.velocity;
+                if (star.y < 0) {
+                    star.y = height;
+                    star.x = Math.random() * width;
+                }
+                // 星星闪烁
+                star.alpha += (Math.random() - 0.5) * 0.05;
+                if(star.alpha < 0.1) star.alpha = 0.1;
+                if(star.alpha > 0.8) star.alpha = 0.8;
+            });
+        }
+
+        // 4.2 交互爆炸粒子系统
+        let particles = [];
+        const mouse = { x: -100, y: -100 };
+
+        // 追踪鼠标位置，模拟手势感应
+        window.addEventListener('mousemove', (e) => {
+            mouse.x = e.clientX;
+            mouse.y = e.clientY;
+        });
+
+        // 触发星尘爆炸的核心函数
+        function triggerExplosion(x, y) {
+            const particleCount = 200; // 爆炸粒子数量
+            for (let i = 0; i < particleCount; i++) {
+                // 生成圆形扩散的速度向量
+                const angle = Math.random() * Math.PI * 2;
+                // 让粒子速度呈中心密集、外围稀疏的分布
+                const speed = (Math.random() * Math.random()) * 15 + 2; 
+                
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    radius: Math.random() * 2.5 + 0.5,
+                    alpha: 1,
+                    decay: Math.random() * 0.015 + 0.01, // 衰减速度
+                    color: Math.random() > 0.5 ? '#ffffff' : '#cceeff' // 白/浅蓝星尘
+                });
+            }
+        }
+
+        function drawEffects() {
+            fxCtx.clearRect(0, 0, width, height);
+
+            // 绘制鼠标跟随的魔法光环 (模拟视频中的手势指示器)
+            if (mouse.x > 0 && mouse.y > 0) {
+                fxCtx.beginPath();
+                fxCtx.arc(mouse.x, mouse.y, 15, 0, Math.PI * 2);
+                fxCtx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+                fxCtx.lineWidth = 2;
+                fxCtx.stroke();
+                
+                // 鼠标中心的小点
+                fxCtx.beginPath();
+                fxCtx.arc(mouse.x, mouse.y, 3, 0, Math.PI * 2);
+                fxCtx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+                fxCtx.fill();
+            }
+
+            // 绘制和更新爆炸粒子
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                
+                fxCtx.globalAlpha = p.alpha;
+                fxCtx.fillStyle = p.color;
+                fxCtx.beginPath();
+                fxCtx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                fxCtx.fill();
+
+                // 更新粒子位置
+                p.x += p.vx;
+                p.y += p.vy;
+                
+                // 增加空气阻力，让爆炸有在空间中散开后停顿的感觉
+                p.vx *= 0.94;
+                p.vy *= 0.94;
+                
+                // 生命周期衰减
+                p.alpha -= p.decay;
+
+                // 移除死亡粒子
+                if (p.alpha <= 0) {
+                    particles.splice(i, 1);
+                }
+            }
+            fxCtx.globalAlpha = 1; // 重置 alpha
+        }
+
+        // --- 5. 主渲染循环 ---
+        function animate() {
+            drawBackground();
+            drawEffects();
+            requestAnimationFrame(animate);
+        }
+        
+        animate();
+
+        // --- 6. 摄像头空间手势追踪 (MediaPipe) ---
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const cameraUi = document.getElementById('camera-ui');
+        const startBtn = document.getElementById('start-cam-btn');
+        const loadingText = document.getElementById('loading-text');
+        let lastPinchTime = 0;
+
+        startBtn.addEventListener('click', async () => {
+            startBtn.style.display = 'none';
+            loadingText.style.display = 'block';
+
+            // 初始化 MediaPipe Hands
+            const hands = new Hands({locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }});
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.7,
+                minTrackingConfidence: 0.7
+            });
+
+            hands.onResults(onResults);
+
+            const camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 640,
+                height: 480
+            });
+
+            try {
+                await camera.start();
+                cameraUi.style.opacity = '0';
+                setTimeout(() => cameraUi.style.display = 'none', 500);
+            } catch (error) {
+                loadingText.innerText = "⚠️ 无法访问摄像头，请检查权限。您仍可点击背景关闭此页面，使用鼠标交互。";
+                startBtn.style.display = 'block';
+                startBtn.innerText = "重试";
+                
+                // 允许点击背景关闭遮罩，降级为鼠标操作
+                cameraUi.addEventListener('click', (e) => {
+                    if(e.target === cameraUi) {
+                        cameraUi.style.display = 'none';
+                    }
+                });
+            }
+        });
+
+        function onResults(results) {
+            // 每一帧重置卡牌的手势 hover 状态
+            document.querySelectorAll('.card').forEach(c => c.classList.remove('hand-hover'));
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // 获取食指尖端位置 (Landmark 8)
+                const indexTip = landmarks[8];
+                // 获取拇指尖端位置 (Landmark 4)
+                const thumbTip = landmarks[4];
+
+                // 映射到屏幕坐标 (镜像反转 X 轴，因为摄像头是镜像的)
+                const x = (1 - indexTip.x) * width;
+                const y = indexTip.y * height;
+
+                // 更新 Canvas 特效光标位置
+                mouse.x = x;
+                mouse.y = y;
+
+                // 检测屏幕上该坐标对应的元素
+                const elements = document.elementsFromPoint(x, y);
+                // 查找是否悬停在某张 .card 上
+                const cardEl = elements.find(el => el.classList && el.classList.contains('card'));
+                
+                if (cardEl) {
+                    cardEl.classList.add('hand-hover');
+                }
+
+                // 检测“捏合”动作 (计算拇指和食指的距离)
+                const distance = Math.sqrt(
+                    Math.pow(indexTip.x - thumbTip.x, 2) + 
+                    Math.pow(indexTip.y - thumbTip.y, 2)
+                );
+
+                // 距离阈值小于 0.05 视为捏合 (即点击)
+                const isPinching = distance < 0.05; 
+                const now = Date.now();
+
+                // 触发翻牌，加入 1秒 冷却时间防抖，避免一次捏合触发多次
+                if (isPinching && cardEl && (now - lastPinchTime > 1000)) {
+                    lastPinchTime = now;
+                    // 通过 DOM 找到它在数组里的索引，触发原有逻辑
+                    const allCards = Array.from(document.querySelectorAll('.card'));
+                    const index = allCards.indexOf(cardEl);
+                    if (index !== -1) {
+                        handleCardClick(cardEl, index);
+                    }
+                }
+            }
+        }
+    </script>
+</body>
+</html>
